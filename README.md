@@ -131,21 +131,28 @@ sequenceDiagram
    xdotool/libxdo3 `3.20160805.1-5build1`, xclip `0.13-3`, xterm
    `390-1ubuntu3` + xbitmaps `1.1.1-2.2`, libxtst6 `1.2.3-1.1ubuntu0.1`).
    Only the missing ones are installed with `sudo dpkg -i` from the local
-   `~/workspace/debs/` cache, **sequentially**, libraries first.
+   `.deb` cache, **sequentially**, in dependency order: libxtst6 before
+   libxdo3 (libxdo3 depends on it — installing it first leaves it
+   unconfigured), libxdo3 before xdotool, xbitmaps before xterm. After the
+   loop, one final `dpkg --configure -a` + re-verify runs before anything
+   is declared still broken.
 3. **Chrome** — installs `google-chrome-stable` from the local .deb
    (first `~/workspace/debs/`, fallback `~/chrome-profiles/`) if the
    binary is missing.
-4. **Extension policy** — recreates
-   `/etc/opt/chrome/policies/managed/okx.json` (force-install list) if
-   `/etc` was wiped.
+4. **Extension policy** — recreates the Chrome force-install policy
+   (`/etc/opt/chrome/policies/managed/*.json`) if `/etc` was wiped. The
+   content comes from `VMRESTORE_POLICY_JSON` (see Configuration); the
+   example in this README uses a wallet extension, but any
+   `ExtensionInstallForcelist` JSON works.
 5. **Extension update server** — (re)starts the Node server on :8443 if
    `https://localhost:8443/update.xml` does not respond. The old server is
    killed by pid from its pidfile only.
-6. **Egress CA** — compares the SHA-256 fingerprint of
-   `/etc/ssl/certs/hatch-egress-ca.pem` with the `Hatch Sandbox Egress CA`
-   entry in the NSS DB (`~/chrome-profiles/chrome-home/.pki/nssdb`). On
-   mismatch: `certutil -D` the stale entry, `certutil -A` the current
-   one, then re-verifies the fingerprint matches.
+6. **Egress CA** — compares the SHA-256 fingerprint of the CA PEM file
+   (`VMRESTORE_CA_PEM`) with the `VMRESTORE_CA_NICKNAME` entry in the NSS
+   DB (`~/.pki/nssdb` under the Chrome home). On mismatch: `certutil -D`
+   the stale entry, `certutil -A` the current one, then re-verifies the
+   fingerprint matches. If the two variables are unset, this step reports
+   SKIPPED with a clear message instead of guessing.
 7. **Runtime (watchdog owns it)** — invokes `liveview-watchdog.sh` once,
    then verifies: Xvnc :5901 listening, proxy :8888 returns 200,
    VPS listener :15901 reachable (checked on the VPS itself, not just the
@@ -201,6 +208,30 @@ git clone https://github.com/hajeesam/vm-auto-restore.git
 cd vm-auto-restore
 ```
 
+### Step 0: Configure it for YOUR machine (required)
+
+There are no defaults for infrastructure that identifies your setup —
+the tool refuses to guess and says so clearly instead. Copy this block,
+fill in your own values, and use it as the prefix for every run below
+(and for any cron job — the tool itself installs none):
+
+```bash
+export VMRESTORE_VPS_HOST="203.0.113.10"        # your VPS / jump host (no default)
+export VMRESTORE_VPS_USER="ubuntu"              # ssh user on that host
+export VMRESTORE_UPSTREAM_HOST="198.51.100.1"   # your egress proxy upstream (no default)
+export VMRESTORE_UPSTREAM_PORT="3128"
+export VMRESTORE_CA_PEM="/etc/ssl/certs/your-egress-ca.pem"  # (no default)
+export VMRESTORE_CA_NICKNAME="Your Egress CA"                # (no default)
+export VMRESTORE_POLICY_JSON='{"ExtensionInstallForcelist":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;https://localhost:8443/update.xml"]}'
+# ^ your Chrome force-install policy JSON (no default; any ExtensionInstallForcelist works)
+```
+
+(Addresses above are `TEST-NET` documentation placeholders — replace
+them with your real ones. With these unset, the CA check and the tunnel
+check report SKIPPED and name the missing variable, and recreating the
+extension policy fails with a clear message. Nothing silently falls
+back to somebody else's server.)
+
 ### Path 1: Report only — safe anytime, changes nothing
 
 ```bash
@@ -220,8 +251,9 @@ cd vm-auto-restore
 ```
 
 Suggested cron (proposed, NOT installed): run `--check` on boot and
-every 15 minutes; if it exits non-zero, run `--apply`. The exact cron
-lines are the operator's call — the tool itself installs nothing.
+every 15 minutes; if it exits non-zero, run `--apply` — each invocation
+with the same `VMRESTORE_*` exports above. The exact cron lines are the
+operator's call — the tool itself installs nothing.
 
 ---
 
@@ -263,14 +295,27 @@ lines are the operator's call — the tool itself installs nothing.
 
 ## Configuration (adapting it to your own VM)
 
-All environment-specific values are variables with defaults at the top
-of `vm-restore.sh`, overridable by `VMRESTORE_*` env vars (which is also
-how the tests inject mocks): the VPS IP, the home paths, the Chrome
-profile/user-data dirs, the extension IDs in the policy JSON, the tunnel
-ports, the egress upstream, and the watchdog path. The generic core —
-boot-id detection, version-checked .deb reinstall, CA fingerprint
-compare-and-reimport, CDP launch + verify — needs only those values
-changed. The `.deb` cache directory is `VMRESTORE_DEBS_DIR`.
+All environment-specific values are `VMRESTORE_*` variables at the top
+of `vm-restore.sh` (which is also how the tests inject mocks). The
+generic core — boot-id detection, version-checked .deb reinstall, CA
+fingerprint compare-and-reimport, CDP launch + verify — needs only
+these values changed:
+
+| Variable | Required? | What it is |
+|---|---|---|
+| `VMRESTORE_VPS_HOST` | Yes, for the tunnel check | Your VPS / jump host. No default — without it the tunnel check is SKIPPED, never guessed. |
+| `VMRESTORE_VPS_USER` | No (default `ubuntu`) | SSH user on that host. |
+| `VMRESTORE_UPSTREAM_HOST` / `VMRESTORE_UPSTREAM_PORT` | No (reserved) | Your egress proxy upstream. No default; currently used by the watchdog's proxy rebuild, not by restore itself. |
+| `VMRESTORE_CA_PEM` / `VMRESTORE_CA_NICKNAME` | Yes, for the CA check | Your MITM/egress CA certificate file and its nickname in the NSS DB. No defaults — without both, the CA step is SKIPPED with a clear message. |
+| `VMRESTORE_POLICY_JSON` | Yes, to recreate the policy | Your Chrome `ExtensionInstallForcelist` JSON. No default and no extension ID is hardcoded anywhere in the script. |
+| `VMRESTORE_DEBS_DIR` | No (default `~/workspace/debs`) | Local `.deb` cache directory. |
+| `VMRESTORE_CHROME_HOME` / `VMRESTORE_CHROME_PROFILES_DIR` | No (defaults under `$HOME`) | Chrome home / profiles directories. |
+| `VMRESTORE_WATCHDOG` | No (default `~/workspace/liveview-watchdog.sh`) | Path to the watchdog script that owns VNC/proxy/tunnel restarts. |
+| `VMRESTORE_TUNNEL_PORT` / `VMRESTORE_VNC_PORT` / `VMRESTORE_PROXY_PORT` / `VMRESTORE_CDP_PORT` | No (defaults `15901` / `5901` / `8888` / `9333`) | Ports for the reverse tunnel, VNC, local proxy, and Chrome CDP. |
+
+A scheduled run must export the same variables — put the `export`
+block from Quickstart Step 0 in front of the script invocation in your
+cron job or systemd unit, not in the repository.
 
 ## Files
 
@@ -283,24 +328,35 @@ changed. The `.deb` cache directory is `VMRESTORE_DEBS_DIR`.
 ## Tests
 
 ```bash
-bash test-vm-restore.sh   # 42 checks, 0 failures (11 Dec 2026)
+bash test-vm-restore.sh   # 58 checks, 0 failures (11 Dec 2026)
 ```
 
-- **Part A (live, read-only):** `--check`/`--dry-run` on the real VM;
-  asserts the report format, the stable live truths (Chrome missing, CA
-  mismatch, CDP silent), and that nothing changed (no state file, no
-  log, .deb dir untouched). Never runs `--apply` on the live VM. One
-  assertion is deliberately tolerant: the GUI-tools verdict can be OK or
-  FAILED, because the platform replaced the VM *during* verification
-  and flipped it — the test documents that instead of pretending live
-  truth is frozen.
-- **Part B (mocked):** `--apply` against fixtures with stubbed binaries
-  (`dpkg-query`, `sudo`, `dpkg`, `certutil`, `openssl`, `curl`) covering:
-  healthy VM = no-op; missing xdotool = install only that deb; CA
-  mismatch = delete + re-import, fingerprints match after; missing
-  Chrome = install Chrome deb; old boot_id = replacement detected and
-  state updated; `--check` on a broken fixture = exit 1, zero sudo
-  calls, state/log untouched.
+- **Part A (live, read-only):** `--check`/`--dry-run` on the real VM
+  with the infrastructure variables unset; asserts the report format,
+  that every verdict is valid, that the exit code matches whether
+  anything FAILED, that the CA + tunnel checks SKIP with a clear message
+  naming the variable, that nothing changed (no state file, no log,
+  .deb dir untouched), and that no author infrastructure (VPS/upstream
+  IP) appears in the committed files. Never runs `--apply` on the live
+  VM, and never asserts a frozen live fact — the platform replaced the
+  VM *during* verification once and flipped the live truth under the
+  test, so the test documents that instead of pretending live truth is
+  frozen.
+- **Part B (mocked):** `--apply`/`--check`/`--dry-run` against fixtures
+  with stubbed binaries (`dpkg-query`, `sudo`, `dpkg`, `certutil`,
+  `openssl`, `curl`, `ssh`, `pgrep`) covering: healthy VM = no-op;
+  missing xdotool = install only that deb; CA mismatch = delete +
+  re-import, fingerprints match after; missing Chrome = install Chrome
+  deb; old boot_id = replacement detected and state updated; `--check`
+  on a broken fixture = exit 1, zero sudo calls, state/log untouched;
+  CA variables unset = CA check SKIPPED, no certutil calls; VPS host
+  unset = tunnel check skipped and no ssh call at all; VPS host set =
+  tunnel verified via ssh to that host; `--dry-run` shows the repair
+  plan and makes no sudo calls; install order respects the dependency
+  chain (libxtst6 before libxdo3). Mocked runs use a sanitized PATH
+  that mirrors `/usr/bin` without the real `google-chrome`, so a test
+  never silently passes because the machine it runs on happens to
+  have Chrome installed.
 
 ---
 

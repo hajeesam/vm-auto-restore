@@ -44,14 +44,20 @@ set -u
 umask 022
 
 # ---------------------------------------------------------------- config ---
-# Every user/environment-specific value lives here with a default, and can
-# be overridden by environment variables (also how the tests inject mocks).
+# Every environment-specific value lives here and is set by environment
+# variables VMRESTORE_* (also how the tests inject mocks). Values that
+# identify YOUR infrastructure have NO default on purpose: the tool must
+# never silently fall back to somebody else's server. If a required one
+# is unset, that component reports SKIPPED/FAILED with a clear message
+# naming the variable — it never guesses. See README "Configuration".
+# Generic values (paths under $HOME, conventional ports, cloud default
+# user) keep safe defaults; override them the same way if yours differ.
 REAL_HOME="${VMRESTORE_HOME:-$HOME}"
 DEBS_DIR="${VMRESTORE_DEBS_DIR:-$REAL_HOME/workspace/debs}"
 CHROME_HOME="${VMRESTORE_CHROME_HOME:-$REAL_HOME/chrome-profiles/chrome-home}"
 NSSDB="${VMRESTORE_NSSDB:-$CHROME_HOME/.pki/nssdb}"
-CA_PEM="${VMRESTORE_CA_PEM:-/etc/ssl/certs/hatch-egress-ca.pem}"
-CA_NICKNAME="${VMRESTORE_CA_NICKNAME:-Hatch Sandbox Egress CA}"
+CA_PEM="${VMRESTORE_CA_PEM:-}"
+CA_NICKNAME="${VMRESTORE_CA_NICKNAME:-}"
 VNC_PASSWD="${VMRESTORE_VNC_PASSWD:-$REAL_HOME/.vnc/passwd}"
 LOCAL_PROXY_JS="${VMRESTORE_LOCAL_PROXY_JS:-$REAL_HOME/chrome-profiles/local-proxy.js}"
 CHROME_PROFILES_DIR="${VMRESTORE_CHROME_PROFILES_DIR:-$REAL_HOME/chrome-profiles}"
@@ -65,7 +71,7 @@ CHROME_LAUNCHER="${VMRESTORE_CHROME_LAUNCHER:-$CHROME_PROFILES_DIR/open-profile.
 CHROME_USER_DATA_DIR="${VMRESTORE_CHROME_USER_DATA_DIR:-$CHROME_PROFILES_DIR/chrome-user}"
 CHROME_PROFILE="${VMRESTORE_CHROME_PROFILE:-Profile 1}"
 POLICY_FILE="${VMRESTORE_POLICY_FILE:-/etc/opt/chrome/policies/managed/okx.json}"
-POLICY_JSON="${VMRESTORE_POLICY_JSON:-{\"ExtensionInstallForcelist\":[\"mcohilncbfahbmgdjkbpemcciiolgcge;https://localhost:8443/update.xml\",\"nkbihfbeogaeaoehlefnkodbefgpgknn;https://localhost:8443/update.xml\"]}}"
+POLICY_JSON="${VMRESTORE_POLICY_JSON:-}"
 EXT_UPDATE_DIR="${VMRESTORE_EXT_UPDATE_DIR:-$CHROME_PROFILES_DIR/ext-update-server}"
 EXT_UPDATE_JS="${VMRESTORE_EXT_UPDATE_JS:-$EXT_UPDATE_DIR/ext-update-server.js}"
 EXT_UPDATE_CA="${VMRESTORE_EXT_UPDATE_CA:-$EXT_UPDATE_DIR/ca.crt}"
@@ -73,13 +79,13 @@ EXT_UPDATE_PID="${VMRESTORE_EXT_UPDATE_PID:-$EXT_UPDATE_DIR/ext-update-server.pi
 WATCHDOG="${VMRESTORE_WATCHDOG:-$REAL_HOME/workspace/liveview-watchdog.sh}"
 STATE_FILE="${VMRESTORE_STATE_FILE:-$REAL_HOME/.vm-restore-state}"
 LOG_FILE="${VMRESTORE_LOG:-$REAL_HOME/workspace/labs/vm-auto-restore/restore.log}"
-VPS_HOST="${VMRESTORE_VPS_HOST:-43.156.76.209}"
+VPS_HOST="${VMRESTORE_VPS_HOST:-}"
 VPS_USER="${VMRESTORE_VPS_USER:-ubuntu}"
 SSH_KEY="${VMRESTORE_SSH_KEY:-$REAL_HOME/.ssh/id_ed25519}"
 TUNNEL_REMOTE_PORT="${VMRESTORE_TUNNEL_PORT:-15901}"
 LOCAL_VNC_PORT="${VMRESTORE_VNC_PORT:-5901}"
 PROXY_PORT="${VMRESTORE_PROXY_PORT:-8888}"
-UPSTREAM_HOST="${VMRESTORE_UPSTREAM_HOST:-198.19.0.1}"
+UPSTREAM_HOST="${VMRESTORE_UPSTREAM_HOST:-}"
 UPSTREAM_PORT="${VMRESTORE_UPSTREAM_PORT:-3128}"
 CDP_PORT="${VMRESTORE_CDP_PORT:-9333}"
 # Test hook: 1 = skip watchdog invoke, tunnel check and Chrome launch
@@ -142,10 +148,13 @@ fi
 
 # ------------------------------------------------------- 2. GUI tools ------
 # pkg | expected version (dpkg-query) | deb file in DEBS_DIR — install order
-# matters: libraries first (libxdo3 before xdotool, xbitmaps before xterm).
+# matters, it follows the dependency chain: libxtst6 BEFORE libxdo3
+# (libxdo3 depends on libxtst6 — the old order installed libxdo3 first
+# and dpkg left it unconfigured, 11 Dec 2026), libxdo3 before xdotool,
+# xbitmaps before xterm.
 GUI_PKGS=(
-  "libxdo3|1:3.20160805.1-5build1|libxdo3_3.20160805.1-5build1_amd64.deb"
   "libxtst6|2:1.2.3-1.1ubuntu0.1|libxtst6_1.2.3-1.1ubuntu0.1_amd64.deb"
+  "libxdo3|1:3.20160805.1-5build1|libxdo3_3.20160805.1-5build1_amd64.deb"
   "xbitmaps|1.1.1-2.2|xbitmaps.deb"
   "xclip|0.13-3|xclip_0.13-3_amd64.deb"
   "xdotool|1:3.20160805.1-5build1|xdotool_3.20160805.1-5build1_amd64.deb"
@@ -194,6 +203,20 @@ else
         echo "[would run] sudo dpkg -i $DEBS_DIR/$deb"
       fi
     done
+    # Second chance for dependency-order hiccups: one final
+    # `dpkg --configure -a` + re-verify of anything still flagged, before
+    # declaring it broken. (A package installed before its own dependency
+    # is left unconfigured until a later configure pass fixes it.)
+    if [ "$MODE" = "apply" ] && [ -n "$gui_failed" ]; then
+      sudo dpkg --configure -a >>"$LOG_FILE" 2>&1 || true
+      still=""
+      for f in $gui_failed; do
+        fpkg="${f%%(*}"
+        fver=""; for s in "${GUI_PKGS[@]}"; do [ "${s%%|*}" = "$fpkg" ] && fver="$(echo "$s" | cut -d'|' -f2)"; done
+        pkg_ok "$fpkg" "$fver" || still="$still $f"
+      done
+      gui_failed="$still"
+    fi
     if [ "$MODE" = "dry-run" ]; then
       report "gui-tools" "OK" "dry-run: would install $(printf '%s ' "${MISSING_GUI[@]%%|*}")"
     elif [ -n "$gui_failed" ]; then
@@ -234,24 +257,37 @@ else
   fi
 fi
 
-# ------------------------------------------- 3b. OKX force-install policy --
-# /etc is ephemeral: the policy that force-installs the OKX Wallet extension
-# is wiped on every VM replacement. The launcher recreates it; restore does
-# the same check so a headless restore does not leave Chrome without OKX.
-if [ -f "$POLICY_FILE" ] && grep -q "mcohilncbfahbmgdjkbpemcciiolgcge" "$POLICY_FILE" 2>/dev/null \
-   && grep -q "nkbihfbeogaeaoehlefnkodbefgpgknn" "$POLICY_FILE" 2>/dev/null; then
-  report "chrome-policy" "OK" "OKX force-install policy present at $POLICY_FILE"
+# ---------------------------------- 3b. extension force-install policy ---
+# /etc is ephemeral: the policy that force-installs a browser extension
+# (in the author's setup: a wallet extension) is wiped on every VM
+# replacement. The launcher recreates it; restore does the same check so
+# a headless restore does not leave Chrome without the extension.
+# The policy content comes from VMRESTORE_POLICY_JSON (see Configuration);
+# no extension ID is hardcoded here. When it is unset, the check only
+# verifies the file exists and carries an ExtensionInstallForcelist.
+policy_ok() {
+  [ -f "$POLICY_FILE" ] || return 1
+  if [ -n "$POLICY_JSON" ]; then
+    [ "$(cat "$POLICY_FILE" 2>/dev/null)" = "$POLICY_JSON" ]
+  else
+    grep -q "ExtensionInstallForcelist" "$POLICY_FILE" 2>/dev/null
+  fi
+}
+if policy_ok; then
+  report "chrome-policy" "OK" "extension force-install policy present at $POLICY_FILE"
 else
   if [ "$MODE" = "check" ]; then
-    report "chrome-policy" "FAILED" "OKX policy missing at $POLICY_FILE — run --apply to recreate it"
+    report "chrome-policy" "FAILED" "extension policy missing at $POLICY_FILE — run --apply to recreate it"
   elif [ "$MODE" = "dry-run" ]; then
     echo "[would run] sudo mkdir -p $(dirname "$POLICY_FILE") && printf '%s' '<policy-json>' | sudo tee $POLICY_FILE"
-    report "chrome-policy" "OK" "dry-run: would recreate OKX force-install policy"
+    report "chrome-policy" "OK" "dry-run: would recreate extension force-install policy"
+  elif [ -z "$POLICY_JSON" ]; then
+    report "chrome-policy" "FAILED" "policy missing and VMRESTORE_POLICY_JSON is not set — set it to the ExtensionInstallForcelist JSON (see README Configuration)"
   else
     sudo mkdir -p "$(dirname "$POLICY_FILE")" >>"$LOG_FILE" 2>&1
     if printf '%s' "$POLICY_JSON" | sudo tee "$POLICY_FILE" >>"$LOG_FILE" 2>&1 \
-       && grep -q "mcohilncbfahbmgdjkbpemcciiolgcge" "$POLICY_FILE" 2>/dev/null; then
-      report "chrome-policy" "REPAIRED" "recreated OKX force-install policy at $POLICY_FILE"
+       && policy_ok; then
+      report "chrome-policy" "REPAIRED" "recreated extension force-install policy at $POLICY_FILE"
     else
       report "chrome-policy" "FAILED" "could not write $POLICY_FILE"
     fi
@@ -259,8 +295,8 @@ else
 fi
 
 # -------------------------------------------- 3c. extension update server --
-# Serves the OKX CRX at https://localhost:8443/update.xml (the policy above
-# points at it). Not covered by the watchdog; the launcher starts it, and so
+# Serves extension updates at https://localhost:8443/update.xml (the policy
+# above points at it). Not covered by the watchdog; the launcher starts it, and so
 # does restore. Old server is killed by pid from its pidfile only — never
 # by pkill on a name pattern.
 if curl -s --max-time 5 --cacert "$EXT_UPDATE_CA" -o /dev/null https://localhost:8443/update.xml 2>/dev/null; then
@@ -300,6 +336,9 @@ nss_fp() {
     certutil -L -d "sql:$NSSDB" -n "$CA_NICKNAME" -a 2>/dev/null \
       | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 )
 }
+if [ -z "$CA_PEM" ] || [ -z "$CA_NICKNAME" ]; then
+  report "ca-egress" "SKIPPED" "VMRESTORE_CA_PEM and VMRESTORE_CA_NICKNAME are not set — set both to enable the CA check (see README Configuration)"
+else
 PEM_FP="$(pem_fp)"
 NSS_FP="$(nss_fp)"
 if [ -z "$PEM_FP" ]; then
@@ -340,6 +379,7 @@ else
     fi
   fi
 fi
+fi
 
 # ------------------------------------------- 5. runtime (watchdog owns) ---
 if [ "$SKIP_RUNTIME" = "1" ]; then
@@ -358,8 +398,12 @@ else
     xvnc_ok=0; ss -tln 2>/dev/null | grep -q ":$LOCAL_VNC_PORT" && xvnc_ok=1
     proxy_ok=0; [ "$(curl -s --max-time 8 -x "http://127.0.0.1:$PROXY_PORT" -o /dev/null -w '%{http_code}' https://example.com 2>/dev/null)" = "200" ] && proxy_ok=1
     # Tunnel: verify against the VPS LISTENER, never just the local process.
+    # No VPS configured (VMRESTORE_VPS_HOST empty) => nothing to verify;
+    # the tunnel check is skipped with a clear message, never guessed.
     tunnel="unknown"
-    if [ "$MODE" = "check" ] || [ "$MODE" = "apply" ]; then
+    if [ -z "$VPS_HOST" ]; then
+      tunnel="skipped-no-vps-host"
+    elif [ "$MODE" = "check" ] || [ "$MODE" = "apply" ]; then
       ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new \
         -o ProxyCommand="nc -X connect -x 127.0.0.1:$PROXY_PORT %h %p" \
         "$VPS_USER@$VPS_HOST" "ss -tln | grep -q \":$TUNNEL_REMOTE_PORT\"" 2>/dev/null
@@ -370,10 +414,17 @@ else
         *) tunnel="stale-no-listener" ;;
       esac
     fi
-    if [ "$xvnc_ok" = "1" ] && [ "$proxy_ok" = "1" ] && [ "$tunnel" = "ok" ]; then
-      report "runtime" "OK" "Xvnc :$LOCAL_VNC_PORT up, proxy :$PROXY_PORT returns 200, VPS listener :$TUNNEL_REMOTE_PORT up"
+    tunnel_ok=0
+    [ "$tunnel" = "ok" ] && tunnel_ok=1
+    [ "$tunnel" = "skipped-no-vps-host" ] && tunnel_ok=1
+    if [ "$xvnc_ok" = "1" ] && [ "$proxy_ok" = "1" ] && [ "$tunnel_ok" = "1" ]; then
+      detail="Xvnc :$LOCAL_VNC_PORT up, proxy :$PROXY_PORT returns 200, VPS listener :$TUNNEL_REMOTE_PORT up"
+      [ "$tunnel" = "skipped-no-vps-host" ] && detail="Xvnc :$LOCAL_VNC_PORT up, proxy :$PROXY_PORT returns 200; tunnel check skipped (VMRESTORE_VPS_HOST not set — set it to verify the reverse tunnel)"
+      report "runtime" "OK" "$detail"
     elif [ "$MODE" = "check" ]; then
-      report "runtime" "FAILED" "Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel — run --apply (watchdog restarts these)"
+      detail="Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel — run --apply (watchdog restarts these)"
+      [ "$tunnel" = "skipped-no-vps-host" ] && detail="$detail (tunnel check skipped: VMRESTORE_VPS_HOST not set)"
+      report "runtime" "FAILED" "$detail"
     elif [ "$MODE" = "dry-run" ]; then
       report "runtime" "OK" "dry-run: would invoke watchdog; now Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel"
     else
