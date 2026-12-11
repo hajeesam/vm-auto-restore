@@ -115,7 +115,7 @@ sequenceDiagram
         R->>VM: certutil -D stale, -A current, re-verify
     end
     R->>W: invoke once (Xvnc / proxy / tunnel / terminals)
-    R->>VPS: check listener :15901 on the VPS itself
+    R->>VPS: check tunnel listener on the VPS itself (optional, off by default)
     R->>VM: launch Chrome --remote-debugging-port=9333 if silent
     R->>R: report per component, exit 0 only if all OK
 ```
@@ -154,9 +154,11 @@ sequenceDiagram
    fingerprint matches. If the two variables are unset, this step reports
    SKIPPED with a clear message instead of guessing.
 7. **Runtime (watchdog owns it)** — invokes `liveview-watchdog.sh` once,
-   then verifies: Xvnc :5901 listening, proxy :8888 returns 200,
-   VPS listener :15901 reachable (checked on the VPS itself, not just the
-   local ssh process).
+   then verifies: Xvnc :5901 listening and proxy :8888 returns 200. If
+   a VPS is configured (`VMRESTORE_VPS_HOST` set), it also verifies the
+   reverse-tunnel listener on the VPS itself — checked on the VPS, not
+   just the local ssh process; otherwise that check is skipped
+   (VM-only mode).
 8. **Chrome CDP** — if `:9333/json/version` is silent, launches Chrome
    via `open-profile.sh` (profile 1, `--remote-debugging-port=9333`) or,
    if the launcher is absent, directly with the same flags
@@ -177,7 +179,7 @@ chrome       FAILED    google-chrome MISSING — run --apply to install from loc
 chrome-policy FAILED   OKX policy missing at /etc/opt/chrome/policies/managed/okx.json
 ext-update   FAILED    https://localhost:8443/update.xml not responding
 ca-egress    FAILED    MISMATCH: NSS fp 0A:4D:21:FA:… vs current PEM fp 64:5B:37:C3:…
-runtime      FAILED    Xvnc=0 proxy=0 tunnel=unknown-egress-down
+runtime      FAILED    Xvnc=0 proxy=0 tunnel=skipped-no-vps-host (tunnel check skipped: VMRESTORE_VPS_HOST not set)
 chrome-cdp   FAILED    CDP :9333 silent
 RESULT: FAILED — one or more components need attention
 ```
@@ -210,27 +212,30 @@ cd vm-auto-restore
 
 ### Step 0: Configure it for YOUR machine (required)
 
-There are no defaults for infrastructure that identifies your setup —
-the tool refuses to guess and says so clearly instead. Copy this block,
-fill in your own values, and use it as the prefix for every run below
-(and for any cron job — the tool itself installs none):
+This tool is **VM-only by default**. There are no defaults for
+infrastructure that identifies your setup — the tool refuses to guess
+and says so clearly instead. Copy this block, fill in your own values,
+and use it as the prefix for every run below (and for any cron job —
+the tool itself installs none):
 
 ```bash
-export VMRESTORE_VPS_HOST="203.0.113.10"        # your VPS / jump host (no default)
-export VMRESTORE_VPS_USER="ubuntu"              # ssh user on that host
-export VMRESTORE_UPSTREAM_HOST="198.51.100.1"   # your egress proxy upstream (no default)
-export VMRESTORE_UPSTREAM_PORT="3128"
-export VMRESTORE_CA_PEM="/etc/ssl/certs/your-egress-ca.pem"  # (no default)
-export VMRESTORE_CA_NICKNAME="Your Egress CA"                # (no default)
+export VMRESTORE_CA_PEM="/etc/ssl/certs/your-egress-ca.pem"  # your MITM/egress CA file (no default)
+export VMRESTORE_CA_NICKNAME="Your Egress CA"                # its nickname in the NSS DB (no default)
 export VMRESTORE_POLICY_JSON='{"ExtensionInstallForcelist":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;https://localhost:8443/update.xml"]}'
 # ^ your Chrome force-install policy JSON (no default; any ExtensionInstallForcelist works)
 ```
 
-(Addresses above are `TEST-NET` documentation placeholders — replace
-them with your real ones. With these unset, the CA check and the tunnel
-check report SKIPPED and name the missing variable, and recreating the
-extension policy fails with a clear message. Nothing silently falls
-back to somebody else's server.)
+With these unset, the CA check reports SKIPPED and names the missing
+variables, and recreating the extension policy fails with a clear
+message. Nothing silently falls back to somebody else's server.
+
+```bash
+# Optional — reverse-tunnel check to your own VPS. OFF by default: the
+# tool never touches a VPS unless you set all three of these.
+# export VMRESTORE_VPS_HOST="your-vps.example.com"
+# export VMRESTORE_VPS_USER="your-ssh-user"
+# export VMRESTORE_TUNNEL_PORT="<tunnel-port-on-your-vps>"
+```
 
 ### Path 1: Report only — safe anytime, changes nothing
 
@@ -303,15 +308,16 @@ these values changed:
 
 | Variable | Required? | What it is |
 |---|---|---|
-| `VMRESTORE_VPS_HOST` | Yes, for the tunnel check | Your VPS / jump host. No default — without it the tunnel check is SKIPPED, never guessed. |
-| `VMRESTORE_VPS_USER` | No (default `ubuntu`) | SSH user on that host. |
+| `VMRESTORE_VPS_HOST` | Optional — default empty | Your VPS / jump host. Only set it to enable the tunnel check; without it the tool is VM-only and the check is SKIPPED, never guessed. |
+| `VMRESTORE_VPS_USER` | Optional — default empty | SSH user on that host. Required only when `VMRESTORE_VPS_HOST` is set. |
+| `VMRESTORE_TUNNEL_PORT` | Optional — default empty | Tunnel port on the VPS. Required only when `VMRESTORE_VPS_HOST` is set; a half-configured tunnel reports misconfigured and names the missing variable. |
 | `VMRESTORE_UPSTREAM_HOST` / `VMRESTORE_UPSTREAM_PORT` | No (reserved) | Your egress proxy upstream. No default; currently used by the watchdog's proxy rebuild, not by restore itself. |
 | `VMRESTORE_CA_PEM` / `VMRESTORE_CA_NICKNAME` | Yes, for the CA check | Your MITM/egress CA certificate file and its nickname in the NSS DB. No defaults — without both, the CA step is SKIPPED with a clear message. |
 | `VMRESTORE_POLICY_JSON` | Yes, to recreate the policy | Your Chrome `ExtensionInstallForcelist` JSON. No default and no extension ID is hardcoded anywhere in the script. |
 | `VMRESTORE_DEBS_DIR` | No (default `~/workspace/debs`) | Local `.deb` cache directory. |
 | `VMRESTORE_CHROME_HOME` / `VMRESTORE_CHROME_PROFILES_DIR` | No (defaults under `$HOME`) | Chrome home / profiles directories. |
 | `VMRESTORE_WATCHDOG` | No (default `~/workspace/liveview-watchdog.sh`) | Path to the watchdog script that owns VNC/proxy/tunnel restarts. |
-| `VMRESTORE_TUNNEL_PORT` / `VMRESTORE_VNC_PORT` / `VMRESTORE_PROXY_PORT` / `VMRESTORE_CDP_PORT` | No (defaults `15901` / `5901` / `8888` / `9333`) | Ports for the reverse tunnel, VNC, local proxy, and Chrome CDP. |
+| `VMRESTORE_VNC_PORT` / `VMRESTORE_PROXY_PORT` / `VMRESTORE_CDP_PORT` | No (defaults `5901` / `8888` / `9333`) | Ports for VNC, the local proxy, and Chrome CDP. |
 
 A scheduled run must export the same variables — put the `export`
 block from Quickstart Step 0 in front of the script invocation in your
@@ -328,7 +334,7 @@ cron job or systemd unit, not in the repository.
 ## Tests
 
 ```bash
-bash test-vm-restore.sh   # 58 checks, 0 failures (11 Dec 2026)
+bash test-vm-restore.sh   # 62 checks, 0 failures (11 Dec 2026)
 ```
 
 - **Part A (live, read-only):** `--check`/`--dry-run` on the real VM
@@ -351,9 +357,10 @@ bash test-vm-restore.sh   # 58 checks, 0 failures (11 Dec 2026)
   on a broken fixture = exit 1, zero sudo calls, state/log untouched;
   CA variables unset = CA check SKIPPED, no certutil calls; VPS host
   unset = tunnel check skipped and no ssh call at all; VPS host set =
-  tunnel verified via ssh to that host; `--dry-run` shows the repair
-  plan and makes no sudo calls; install order respects the dependency
-  chain (libxtst6 before libxdo3). Mocked runs use a sanitized PATH
+  tunnel verified via ssh to that host; VPS host set but user/port
+  missing = misconfigured, named clearly, no ssh call; `--dry-run`
+  shows the repair plan and makes no sudo calls; install order respects
+  the dependency chain (libxtst6 before libxdo3). Mocked runs use a sanitized PATH
   that mirrors `/usr/bin` without the real `google-chrome`, so a test
   never silently passes because the machine it runs on happens to
   have Chrome installed.

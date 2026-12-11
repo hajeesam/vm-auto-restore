@@ -3,7 +3,9 @@
 #
 # The platform replaces this VM repeatedly (almost daily since 22 Nov 2026).
 # Each replacement wipes Xvnc, GUI tools (xdotool/xclip/xterm), Chrome, rotates
-# the egress CA (new fingerprint), and kills the local proxy + reverse tunnel.
+# the egress CA (new fingerprint), and kills the local proxy (and the reverse
+# tunnel, if one is configured — the VPS tunnel check is optional, off by
+# default; this tool is VM-only unless VMRESTORE_VPS_HOST is set).
 # This script detects a replacement, reinstalls what is missing from the
 # local .deb cache, re-imports the current CA into the NSS DB, hands the
 # restart work to liveview-watchdog.sh, relaunches Chrome with CDP, and
@@ -50,8 +52,9 @@ umask 022
 # never silently fall back to somebody else's server. If a required one
 # is unset, that component reports SKIPPED/FAILED with a clear message
 # naming the variable — it never guesses. See README "Configuration".
-# Generic values (paths under $HOME, conventional ports, cloud default
-# user) keep safe defaults; override them the same way if yours differ.
+# Generic values (paths under $HOME, conventional ports) keep safe
+# defaults; override them the same way if yours differ. The VPS tunnel
+# check is VM-only by default: its host, user, and port have NO defaults.
 REAL_HOME="${VMRESTORE_HOME:-$HOME}"
 DEBS_DIR="${VMRESTORE_DEBS_DIR:-$REAL_HOME/workspace/debs}"
 CHROME_HOME="${VMRESTORE_CHROME_HOME:-$REAL_HOME/chrome-profiles/chrome-home}"
@@ -79,10 +82,14 @@ EXT_UPDATE_PID="${VMRESTORE_EXT_UPDATE_PID:-$EXT_UPDATE_DIR/ext-update-server.pi
 WATCHDOG="${VMRESTORE_WATCHDOG:-$REAL_HOME/workspace/liveview-watchdog.sh}"
 STATE_FILE="${VMRESTORE_STATE_FILE:-$REAL_HOME/.vm-restore-state}"
 LOG_FILE="${VMRESTORE_LOG:-$REAL_HOME/workspace/labs/vm-auto-restore/restore.log}"
+# VPS tunnel check (OPTIONAL, OFF by default): this tool is VM-only unless
+# you set VMRESTORE_VPS_HOST yourself. When it is set, VMRESTORE_VPS_USER
+# and VMRESTORE_TUNNEL_PORT must be set too, or the tunnel check reports
+# misconfigured instead of guessing. No host, user, or port is defaulted.
 VPS_HOST="${VMRESTORE_VPS_HOST:-}"
-VPS_USER="${VMRESTORE_VPS_USER:-ubuntu}"
+VPS_USER="${VMRESTORE_VPS_USER:-}"
 SSH_KEY="${VMRESTORE_SSH_KEY:-$REAL_HOME/.ssh/id_ed25519}"
-TUNNEL_REMOTE_PORT="${VMRESTORE_TUNNEL_PORT:-15901}"
+TUNNEL_REMOTE_PORT="${VMRESTORE_TUNNEL_PORT:-}"
 LOCAL_VNC_PORT="${VMRESTORE_VNC_PORT:-5901}"
 PROXY_PORT="${VMRESTORE_PROXY_PORT:-8888}"
 UPSTREAM_HOST="${VMRESTORE_UPSTREAM_HOST:-}"
@@ -397,12 +404,15 @@ else
   if [ "$MODE" != "apply" ] || [ -x "$WATCHDOG" ]; then
     xvnc_ok=0; ss -tln 2>/dev/null | grep -q ":$LOCAL_VNC_PORT" && xvnc_ok=1
     proxy_ok=0; [ "$(curl -s --max-time 8 -x "http://127.0.0.1:$PROXY_PORT" -o /dev/null -w '%{http_code}' https://example.com 2>/dev/null)" = "200" ] && proxy_ok=1
-    # Tunnel: verify against the VPS LISTENER, never just the local process.
-    # No VPS configured (VMRESTORE_VPS_HOST empty) => nothing to verify;
-    # the tunnel check is skipped with a clear message, never guessed.
+    # Tunnel (OPTIONAL, off by default): verify against the VPS LISTENER,
+    # never just the local process. No VPS configured (VMRESTORE_VPS_HOST
+    # empty) => VM-only mode, the check is skipped, never guessed. VPS
+    # host set but user/port missing => misconfigured, say so clearly.
     tunnel="unknown"
     if [ -z "$VPS_HOST" ]; then
       tunnel="skipped-no-vps-host"
+    elif [ -z "$VPS_USER" ] || [ -z "$TUNNEL_REMOTE_PORT" ]; then
+      tunnel="misconfigured"
     elif [ "$MODE" = "check" ] || [ "$MODE" = "apply" ]; then
       ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new \
         -o ProxyCommand="nc -X connect -x 127.0.0.1:$PROXY_PORT %h %p" \
@@ -424,6 +434,7 @@ else
     elif [ "$MODE" = "check" ]; then
       detail="Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel — run --apply (watchdog restarts these)"
       [ "$tunnel" = "skipped-no-vps-host" ] && detail="$detail (tunnel check skipped: VMRESTORE_VPS_HOST not set)"
+      [ "$tunnel" = "misconfigured" ] && detail="$detail (VPS tunnel misconfigured: set VMRESTORE_VPS_USER and VMRESTORE_TUNNEL_PORT along with VMRESTORE_VPS_HOST)"
       report "runtime" "FAILED" "$detail"
     elif [ "$MODE" = "dry-run" ]; then
       report "runtime" "OK" "dry-run: would invoke watchdog; now Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel"
@@ -431,7 +442,9 @@ else
       if [ "$tunnel" = "unknown-egress-down" ]; then
         report "runtime" "FAILED" "Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=UNKNOWN (cannot reach VPS — egress down; tunnel left alone per rule)"
       else
-        report "runtime" "FAILED" "after watchdog: Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel — see watchdog log"
+        detail="after watchdog: Xvnc=$xvnc_ok proxy=$proxy_ok tunnel=$tunnel — see watchdog log"
+        [ "$tunnel" = "misconfigured" ] && detail="$detail (VPS tunnel misconfigured: set VMRESTORE_VPS_USER and VMRESTORE_TUNNEL_PORT along with VMRESTORE_VPS_HOST)"
+        report "runtime" "FAILED" "$detail"
       fi
     fi
   fi

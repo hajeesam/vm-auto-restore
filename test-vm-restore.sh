@@ -325,11 +325,13 @@ run_mocked_runtime "$S8" --check VMRESTORE_VPS_HOST=
 echo "$MOCK_OUT" | grep '^runtime' | grep -q "VMRESTORE_VPS_HOST not set" && check "B8 no VPS: skip message names VMRESTORE_VPS_HOST" 0 || check "B8 no VPS: skip message names VMRESTORE_VPS_HOST" 1 "$(echo "$MOCK_OUT" | grep '^runtime' || true)"
 grep -q "^ssh " "$S8/calls.log" && check "B8 no VPS: no ssh call made" 1 "$(cat "$S8/calls.log")" || check "B8 no VPS: no ssh call made" 0
 
-# B9: VPS configured = tunnel verified against the VPS listener via ssh
-# to the configured host (203.0.113.10 is a TEST-NET documentation IP).
+# B9: VPS fully configured (host + user + port) = tunnel verified against
+# the VPS listener via ssh to the configured host (203.0.113.10 is a
+# TEST-NET documentation IP; the port is an arbitrary test value).
 S9="$FIXT/s9"; setup_fixture "$S9" all MARKER-PEM 1 current
-run_mocked_runtime "$S9" --check VMRESTORE_VPS_HOST=203.0.113.10 STUB_SSH_RC=0
-grep -q "ssh .*203.0.113.10" "$S9/calls.log" && check "B9 VPS set: ssh called with the configured host" 0 || check "B9 VPS set: ssh called with the configured host" 1 "$(cat "$S9/calls.log")"
+run_mocked_runtime "$S9" --check VMRESTORE_VPS_HOST=203.0.113.10 VMRESTORE_VPS_USER=testuser VMRESTORE_TUNNEL_PORT=22001 STUB_SSH_RC=0
+grep -q "ssh .*testuser@203.0.113.10" "$S9/calls.log" && check "B9 VPS set: ssh called with the configured user@host" 0 || check "B9 VPS set: ssh called with the configured user@host" 1 "$(cat "$S9/calls.log")"
+grep -q ":22001" "$S9/calls.log" && check "B9 VPS set: ssh checks the configured tunnel port" 0 || check "B9 VPS set: ssh checks the configured tunnel port" 1 "$(cat "$S9/calls.log")"
 echo "$MOCK_OUT" | grep '^runtime' | grep -q "tunnel=ok" && check "B9 VPS set: tunnel verified ok" 0 || check "B9 VPS set: tunnel verified ok" 1 "$(echo "$MOCK_OUT" | grep '^runtime' || true)"
 
 # B10: --dry-run on a broken fixture shows the repair plan, changes nothing.
@@ -348,6 +350,14 @@ XDO3_LINE="$(grep -n '^  "libxdo3|' "$SCRIPT" | cut -d: -f1)"
 [ -n "$XTST_LINE" ] && [ -n "$XDO3_LINE" ] && [ "$XTST_LINE" -lt "$XDO3_LINE" ] \
   && check "B11 install order: libxtst6 before libxdo3" 0 \
   || check "B11 install order: libxtst6 before libxdo3" 1 "libxtst6@$XTST_LINE libxdo3@$XDO3_LINE"
+
+# B12: VPS host set but user/port missing = misconfigured (named clearly),
+# and no ssh call is made at all.
+S12="$FIXT/s12"; setup_fixture "$S12" all MARKER-PEM 1 current
+run_mocked_runtime "$S12" --check VMRESTORE_VPS_HOST=203.0.113.10
+echo "$MOCK_OUT" | grep '^runtime' | grep -q "tunnel=misconfigured" && check "B12 VPS half-configured: tunnel=misconfigured" 0 || check "B12 VPS half-configured: tunnel=misconfigured" 1 "$(echo "$MOCK_OUT" | grep '^runtime' || true)"
+echo "$MOCK_OUT" | grep -q "VMRESTORE_VPS_USER" && check "B12 VPS half-configured: message names VMRESTORE_VPS_USER" 0 || check "B12 VPS half-configured: message names VMRESTORE_VPS_USER" 1
+grep -q "^ssh " "$S12/calls.log" && check "B12 VPS half-configured: no ssh call made" 1 "$(cat "$S12/calls.log")" || check "B12 VPS half-configured: no ssh call made" 0
 
 echo
 echo "RESULT: $PASS PASS, $FAIL FAIL"

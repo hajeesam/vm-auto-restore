@@ -27,7 +27,7 @@
     <text x="728" y="228" font-size="34" fill="#64748b">&#8594;</text>
     <rect x="780" y="160" width="360" height="120" rx="14" fill="url(#ok)"/>
     <text x="804" y="200" font-size="15" font-weight="700" fill="#dcfce7">3 · VERIFY EVERYTHING</text>
-    <text x="804" y="232" font-size="20" font-weight="700" fill="#ffffff">&#10003; VNC · proxy · tunnel · CDP</text>
+    <text x="804" y="232" font-size="20" font-weight="700" fill="#ffffff">&#10003; VNC · proxy · CDP — tunnel optional</text>
     <text x="804" y="258" font-size="14" fill="#dcfce7">Per-component report. Exit 1 if any fail.</text>
   </g>
   <text x="60" y="325" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" fill="#64748b">Idempotent · Dry-run by default · Never kills another agent's processes · No dependencies beyond bash + coreutils</text>
