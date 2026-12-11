@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-label="VM Auto-Restore — the platform replaced the VM again, the machine puts itself back together">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#3b0764"/>
+    </linearGradient>
+    <linearGradient id="ok" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#16a34a"/>
+      <stop offset="1" stop-color="#22c55e"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="360" fill="url(#bg)"/>
+  <circle cx="1080" cy="50" r="120" fill="#ffffff" opacity="0.04"/>
+  <circle cx="90" cy="330" r="90" fill="#ffffff" opacity="0.04"/>
+  <text x="60" y="80" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ffffff">VM Auto-Restore</text>
+  <text x="60" y="118" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="19" fill="#cbd5e1">The platform replaced the VM again. The machine puts itself back together.</text>
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <rect x="60" y="160" width="300" height="120" rx="14" fill="#1e293b" stroke="#334155"/>
+    <text x="84" y="200" font-size="15" font-weight="700" fill="#fca5a5">1 · VM REPLACED</text>
+    <text x="84" y="232" font-size="20" font-weight="700" fill="#ffffff">Detect it by boot_id</text>
+    <text x="84" y="258" font-size="14" fill="#cbd5e1">Tools, Chrome, CA — all gone.</text>
+    <text x="368" y="228" font-size="34" fill="#64748b">&#8594;</text>
+    <rect x="420" y="160" width="300" height="120" rx="14" fill="#1e293b" stroke="#334155"/>
+    <text x="444" y="200" font-size="15" font-weight="700" fill="#94a3b8">2 · RESTORE</text>
+    <text x="444" y="232" font-size="20" font-weight="700" fill="#ffffff">Reinstall + re-import</text>
+    <text x="444" y="258" font-size="14" fill="#cbd5e1">Local .debs. Rotated CA. No apt wait.</text>
+    <text x="728" y="228" font-size="34" fill="#64748b">&#8594;</text>
+    <rect x="780" y="160" width="360" height="120" rx="14" fill="url(#ok)"/>
+    <text x="804" y="200" font-size="15" font-weight="700" fill="#dcfce7">3 · VERIFY EVERYTHING</text>
+    <text x="804" y="232" font-size="20" font-weight="700" fill="#ffffff">&#10003; VNC · proxy · tunnel · CDP</text>
+    <text x="804" y="258" font-size="14" fill="#dcfce7">Per-component report. Exit 1 if any fail.</text>
+  </g>
+  <text x="60" y="325" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" fill="#64748b">Idempotent · Dry-run by default · Never kills another agent's processes · No dependencies beyond bash + coreutils</text>
+</svg>
