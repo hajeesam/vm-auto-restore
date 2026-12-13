@@ -159,11 +159,18 @@ EOF
 cat > "$FIXT/bin/curl" <<'EOF'
 #!/bin/bash
 echo "curl $*" >> "$STUB_DIR/calls.log"
-exit 7  # nothing responds in fixtures (ext-update down, proxy untested)
+# CDP probe succeeds only when the scenario marked CDP up (cdp-up file,
+# created by the launcher stub); everything else stays unresponsive.
+case "$*" in
+  *":9333/json/version"*) [ -f "$STUB_DIR/cdp-up" ] && exit 0 || exit 7 ;;
+esac
+exit 7  # nothing else responds in fixtures (ext-update down, proxy untested)
 EOF
 cat > "$FIXT/bin/pgrep" <<'EOF'
 #!/bin/bash
-exit 1  # no chrome process in fixtures
+# Scenario-driven: prints $STUB_DIR/pgrep-out (one "pid cmdline" per line).
+if [ -s "$STUB_DIR/pgrep-out" ]; then cat "$STUB_DIR/pgrep-out"; exit 0; fi
+exit 1
 EOF
 cat > "$FIXT/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -358,6 +365,48 @@ run_mocked_runtime "$S12" --check VMRESTORE_VPS_HOST=203.0.113.10
 echo "$MOCK_OUT" | grep '^runtime' | grep -q "tunnel=misconfigured" && check "B12 VPS half-configured: tunnel=misconfigured" 0 || check "B12 VPS half-configured: tunnel=misconfigured" 1 "$(echo "$MOCK_OUT" | grep '^runtime' || true)"
 echo "$MOCK_OUT" | grep -q "VMRESTORE_VPS_USER" && check "B12 VPS half-configured: message names VMRESTORE_VPS_USER" 0 || check "B12 VPS half-configured: message names VMRESTORE_VPS_USER" 1
 grep -q "^ssh " "$S12/calls.log" && check "B12 VPS half-configured: no ssh call made" 1 "$(cat "$S12/calls.log")" || check "B12 VPS half-configured: no ssh call made" 0
+
+# B13: foreign Chrome (other profile/port) + our CDP down -> MUST launch.
+# (Regression: the old pgrep guard mistook any chrome for ours and never
+# relaunched CDP after VM replacement — 12 + 14 Dec 2026.)
+S13="$FIXT/s13"; setup_fixture "$S13" all MARKER-PEM 1 current
+mkdir -p "$S13/chrome-user"
+printf '4242 /usr/bin/google-chrome --headless --user-data-dir=/other/agent-profile --remote-debugging-port=9335\n' > "$S13/pgrep-out"
+cat > "$S13/launcher.sh" <<'EOF'
+#!/bin/bash
+echo "launcher $*" >> "$STUB_DIR/calls.log"
+touch "$STUB_DIR/cdp-up"
+EOF
+chmod +x "$S13/launcher.sh"
+run_mocked_runtime "$S13" --apply VMRESTORE_CHROME_LAUNCHER="$S13/launcher.sh" VMRESTORE_CHROME_USER_DATA_DIR="$S13/chrome-user"
+grep -q "^launcher " "$S13/calls.log" && check "B13 foreign chrome: our Chrome launched" 0 || check "B13 foreign chrome: our Chrome launched" 1 "$(cat "$S13/calls.log")"
+echo "$MOCK_OUT" | grep -q "^chrome-cdp *REPAIRED" && check "B13 foreign chrome: chrome-cdp REPAIRED" 0 || check "B13 foreign chrome: chrome-cdp REPAIRED" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
+
+# B14: OUR Chrome profile running without CDP -> FAILED, no launch (singleton).
+S14="$FIXT/s14"; setup_fixture "$S14" all MARKER-PEM 1 current
+mkdir -p "$S14/chrome-user"
+printf '4243 /usr/bin/google-chrome --user-data-dir=%s --profile-directory=Profile\ 1\n' "$S14/chrome-user" > "$S14/pgrep-out"
+cp "$S13/launcher.sh" "$S14/launcher.sh"
+run_mocked_runtime "$S14" --apply VMRESTORE_CHROME_LAUNCHER="$S14/launcher.sh" VMRESTORE_CHROME_USER_DATA_DIR="$S14/chrome-user"
+grep -q "^launcher " "$S14/calls.log" && check "B14 our chrome running: NOT launched again" 1 "$(cat "$S14/calls.log")" || check "B14 our chrome running: NOT launched again" 0
+echo "$MOCK_OUT" | grep -q "^chrome-cdp *FAILED" && check "B14 our chrome running: chrome-cdp FAILED (human decision)" 0 || check "B14 our chrome running: chrome-cdp FAILED (human decision)" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
+
+# B15: CDP already up -> OK, no double launch.
+S15="$FIXT/s15"; setup_fixture "$S15" all MARKER-PEM 1 current
+mkdir -p "$S15/chrome-user"; touch "$S15/cdp-up"
+cp "$S13/launcher.sh" "$S15/launcher.sh"
+run_mocked_runtime "$S15" --apply VMRESTORE_CHROME_LAUNCHER="$S15/launcher.sh" VMRESTORE_CHROME_USER_DATA_DIR="$S15/chrome-user"
+grep -q "^launcher " "$S15/calls.log" && check "B15 CDP up: no double launch" 1 "$(cat "$S15/calls.log")" || check "B15 CDP up: no double launch" 0
+echo "$MOCK_OUT" | grep -q "^chrome-cdp *OK" && check "B15 CDP up: chrome-cdp OK" 0 || check "B15 CDP up: chrome-cdp OK" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
+
+# B16: DevToolsActivePort in OUR profile names :9333 but CDP silent and no
+# process match -> our Chrome wedged; FAILED, no launch.
+S16="$FIXT/s16"; setup_fixture "$S16" all MARKER-PEM 1 current
+mkdir -p "$S16/chrome-user"; printf '9333\n/devtools/browser/fake\n' > "$S16/chrome-user/DevToolsActivePort"
+cp "$S13/launcher.sh" "$S16/launcher.sh"
+run_mocked_runtime "$S16" --apply VMRESTORE_CHROME_LAUNCHER="$S16/launcher.sh" VMRESTORE_CHROME_USER_DATA_DIR="$S16/chrome-user"
+grep -q "^launcher " "$S16/calls.log" && check "B16 DevToolsActivePort wedged: NOT launched" 1 "$(cat "$S16/calls.log")" || check "B16 DevToolsActivePort wedged: NOT launched" 0
+echo "$MOCK_OUT" | grep -q "^chrome-cdp *FAILED" && check "B16 DevToolsActivePort wedged: chrome-cdp FAILED" 0 || check "B16 DevToolsActivePort wedged: chrome-cdp FAILED" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
 
 echo
 echo "RESULT: $PASS PASS, $FAIL FAIL"

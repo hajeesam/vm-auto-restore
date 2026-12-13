@@ -367,6 +367,10 @@ bash test-vm-restore.sh   # 62 checks, 0 failures (11 Dec 2026)
 
 ---
 
+## CDP guard scoping
+
+The Chrome relaunch guard is scoped to **our own profile**: it blocks relaunch only when a Chrome using our `--user-data-dir` (or our `DevToolsActivePort` naming our CDP port) appears to run without answering CDP — the singleton case where a second launch would just forward to the running instance. Other agents' headless Chromes on other ports/profiles are ignored and logged, never mistaken for ours. (Regression fixed after 12 + 14 Dec 2026, when a foreign Chrome on :9334/:9335 suppressed our :9333 relaunch after VM replacement.)
+
 ## FAQ
 
 **Will it reinstall everything on every run?**

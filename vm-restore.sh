@@ -414,13 +414,17 @@ else
     elif [ -z "$VPS_USER" ] || [ -z "$TUNNEL_REMOTE_PORT" ]; then
       tunnel="misconfigured"
     elif [ "$MODE" = "check" ] || [ "$MODE" = "apply" ]; then
-      ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new \
+      # timeout wrapper: ConnectTimeout does NOT bound the ProxyCommand
+      # nc CONNECT, which can hang for minutes while egress flaps
+      # (observed 2026-12-13: verify ssh hung 7+ min). rc 124 = timed
+      # out reaching VPS = egress unknown, never "stale".
+      timeout 35 ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new \
         -o ProxyCommand="nc -X connect -x 127.0.0.1:$PROXY_PORT %h %p" \
         "$VPS_USER@$VPS_HOST" "ss -tln | grep -q \":$TUNNEL_REMOTE_PORT\"" 2>/dev/null
       rc=$?
       case "$rc" in
         0) tunnel="ok" ;;
-        255) tunnel="unknown-egress-down" ;;
+        255|124) tunnel="unknown-egress-down" ;;
         *) tunnel="stale-no-listener" ;;
       esac
     fi
@@ -463,11 +467,32 @@ else
   elif [ "$MODE" = "dry-run" ]; then
     report "chrome-cdp" "OK" "dry-run: would launch Chrome with --remote-debugging-port=$CDP_PORT"
   else
-    # Never launch blindly if a Chrome is already running without the flag:
-    # killing it would drop live sessions; that needs a human decision.
-    if pgrep -f 'google-chrom[e]' >/dev/null 2>&1; then
-      report "chrome-cdp" "FAILED" "a google-chrome process runs but CDP is silent (launched without --remote-debugging-port?) — stop it manually, then re-run --apply"
+    # Never launch blindly if OUR Chrome profile is already running
+    # without the flag: the profile is a singleton, a second launch just
+    # forwards to the running instance and CDP stays dead; killing it
+    # would drop live sessions, so that needs a human decision.
+    # The guard is scoped to OUR user-data-dir (plus our DevToolsActivePort
+    # file) — NOT any chrome process. Other agents' headless Chromes on
+    # other ports/profiles must not block our launch (false-positive
+    # 12 + 14 Dec 2026: foreign Chrome on :9334/:9335 was mistaken for
+    # ours and CDP :9333 was never relaunched after VM replacement).
+    our_chrome_blocking() {
+      if pgrep -af 'chrom[e]' 2>/dev/null | grep -F -- "--user-data-dir=$CHROME_USER_DATA_DIR" >/dev/null 2>&1; then
+        return 0
+      fi
+      local dap="$CHROME_USER_DATA_DIR/DevToolsActivePort" dap_port=""
+      if [ -f "$dap" ]; then
+        dap_port="$(head -1 "$dap" 2>/dev/null)"
+        [ "$dap_port" = "$CDP_PORT" ] && return 0
+      fi
+      return 1
+    }
+    if our_chrome_blocking; then
+      report "chrome-cdp" "FAILED" "our Chrome profile ($CHROME_USER_DATA_DIR) appears to run but CDP :$CDP_PORT is silent (launched without --remote-debugging-port, or wedged) — stop it manually, then re-run --apply"
     else
+      if pgrep -f 'chrom[e]' >/dev/null 2>&1; then
+        log "foreign Chrome process(es) present (other profiles/ports) — ignored; launching our Chrome on CDP :$CDP_PORT"
+      fi
       # Same flags as open-profile.sh: HOME=chrome-home (its NSS DB holds
       # the egress CA), --no-sandbox, --proxy-server 127.0.0.1:8888, the
       # real user-data-dir + profile. The launcher takes the profile number
