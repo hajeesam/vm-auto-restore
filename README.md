@@ -334,7 +334,7 @@ cron job or systemd unit, not in the repository.
 ## Tests
 
 ```bash
-bash test-vm-restore.sh   # 62 checks, 0 failures (11 Dec 2026)
+bash test-vm-restore.sh   # 70 checks, 0 failures (14 Dec 2026)
 ```
 
 - **Part A (live, read-only):** `--check`/`--dry-run` on the real VM
