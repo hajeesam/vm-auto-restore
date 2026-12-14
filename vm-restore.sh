@@ -476,8 +476,16 @@ else
     # other ports/profiles must not block our launch (false-positive
     # 12 + 14 Dec 2026: foreign Chrome on :9334/:9335 was mistaken for
     # ours and CDP :9333 was never relaunched after VM replacement).
+    # Real Chrome processes only: filter pgrep output to lines whose
+    # argv0 basename is a Chrome binary. Without this, the guard's own
+    # grep pipeline matches itself (its cmdline contains the literal
+    # --user-data-dir=...chrome-user string) and the guard blocks every
+    # relaunch forever (14 Dec 2026 08:19, run after the 04:16 fix).
+    chrome_procs() {
+      pgrep -af 'chrom[e]' 2>/dev/null | awk '{cmd=$2; n=split(cmd,parts,"/"); b=parts[n]; if (b=="google-chrome" || b=="google-chrome-stable" || b=="chrome" || b=="chromium" || b=="chromium-browser") print}'
+    }
     our_chrome_blocking() {
-      if pgrep -af 'chrom[e]' 2>/dev/null | grep -F -- "--user-data-dir=$CHROME_USER_DATA_DIR" >/dev/null 2>&1; then
+      if chrome_procs | grep -F -- "--user-data-dir=$CHROME_USER_DATA_DIR" >/dev/null 2>&1; then
         return 0
       fi
       local dap="$CHROME_USER_DATA_DIR/DevToolsActivePort" dap_port=""
@@ -490,7 +498,7 @@ else
     if our_chrome_blocking; then
       report "chrome-cdp" "FAILED" "our Chrome profile ($CHROME_USER_DATA_DIR) appears to run but CDP :$CDP_PORT is silent (launched without --remote-debugging-port, or wedged) — stop it manually, then re-run --apply"
     else
-      if pgrep -f 'chrom[e]' >/dev/null 2>&1; then
+      if [ -n "$(chrome_procs)" ]; then
         log "foreign Chrome process(es) present (other profiles/ports) — ignored; launching our Chrome on CDP :$CDP_PORT"
       fi
       # Same flags as open-profile.sh: HOME=chrome-home (its NSS DB holds

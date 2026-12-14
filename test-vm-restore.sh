@@ -408,6 +408,26 @@ run_mocked_runtime "$S16" --apply VMRESTORE_CHROME_LAUNCHER="$S16/launcher.sh" V
 grep -q "^launcher " "$S16/calls.log" && check "B16 DevToolsActivePort wedged: NOT launched" 1 "$(cat "$S16/calls.log")" || check "B16 DevToolsActivePort wedged: NOT launched" 0
 echo "$MOCK_OUT" | grep -q "^chrome-cdp *FAILED" && check "B16 DevToolsActivePort wedged: chrome-cdp FAILED" 0 || check "B16 DevToolsActivePort wedged: chrome-cdp FAILED" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
 
+# B17: NO Chrome at all — only the guard's own grep pipeline is visible
+# to pgrep (self-match regression, 14 Dec 2026 08:19). Must launch.
+S17="$FIXT/s17"; setup_fixture "$S17" all MARKER-PEM 1 current
+mkdir -p "$S17/chrome-user"
+printf '9999 grep -F -- --user-data-dir=%s\n' "$S17/chrome-user" > "$S17/pgrep-out"
+cp "$S13/launcher.sh" "$S17/launcher.sh"
+run_mocked_runtime "$S17" --apply VMRESTORE_CHROME_LAUNCHER="$S17/launcher.sh" VMRESTORE_CHROME_USER_DATA_DIR="$S17/chrome-user"
+grep -q "^launcher " "$S17/calls.log" && check "B17 grep self-match only: Chrome launched" 0 || check "B17 grep self-match only: Chrome launched" 1 "$(cat "$S17/calls.log")"
+echo "$MOCK_OUT" | grep -q "^chrome-cdp *REPAIRED" && check "B17 grep self-match only: chrome-cdp REPAIRED" 0 || check "B17 grep self-match only: chrome-cdp REPAIRED" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
+
+# B18: grep self-match PLUS our real Chrome -> still blocked (filter must
+# not blind the guard to the real process).
+S18="$FIXT/s18"; setup_fixture "$S18" all MARKER-PEM 1 current
+mkdir -p "$S18/chrome-user"
+printf '9999 grep -F -- --user-data-dir=%s\n4244 /opt/google/chrome/chrome --user-data-dir=%s --profile-directory=Profile\ 1\n' "$S18/chrome-user" "$S18/chrome-user" > "$S18/pgrep-out"
+cp "$S13/launcher.sh" "$S18/launcher.sh"
+run_mocked_runtime "$S18" --apply VMRESTORE_CHROME_LAUNCHER="$S18/launcher.sh" VMRESTORE_CHROME_USER_DATA_DIR="$S18/chrome-user"
+grep -q "^launcher " "$S18/calls.log" && check "B18 self-match + our chrome: NOT launched" 1 "$(cat "$S18/calls.log")" || check "B18 self-match + our chrome: NOT launched" 0
+echo "$MOCK_OUT" | grep -q "^chrome-cdp *FAILED" && check "B18 self-match + our chrome: chrome-cdp FAILED" 0 || check "B18 self-match + our chrome: chrome-cdp FAILED" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
+
 echo
 echo "RESULT: $PASS PASS, $FAIL FAIL"
 [ "$FAIL" = "0" ] && exit 0 || exit 1
