@@ -429,5 +429,19 @@ grep -q "^launcher " "$S18/calls.log" && check "B18 self-match + our chrome: NOT
 echo "$MOCK_OUT" | grep -q "^chrome-cdp *FAILED" && check "B18 self-match + our chrome: chrome-cdp FAILED" 0 || check "B18 self-match + our chrome: chrome-cdp FAILED" 1 "$(echo "$MOCK_OUT" | grep '^chrome-cdp' || true)"
 
 echo
+# B19: stale ext-update pidfile pointing at an unrelated process (pid
+# reused after VM replacement) must NOT be killed (2026-12-16: it killed
+# the restore run itself).
+S19="$FIXT/s19"; setup_fixture "$S19" all MARKER-PEM 1 current
+touch "$S19/cdp-up"
+printf 'console.log("stub")\n' > "$S19/ext-update-server.js"
+printf '#!/bin/bash\necho "node $*" >> "$STUB_DIR/calls.log"\n' > "$S19/node"; chmod +x "$S19/node"
+sleep 60 & SLEEP_PID=$!
+echo "$SLEEP_PID" > "$S19/ext-update-server.pid"
+run_mocked_runtime "$S19" --apply VMRESTORE_EXT_UPDATE_JS="$S19/ext-update-server.js" VMRESTORE_EXT_UPDATE_PID="$S19/ext-update-server.pid"
+kill -0 "$SLEEP_PID" 2>/dev/null && check "B19 stale pidfile: unrelated process NOT killed" 0 || check "B19 stale pidfile: unrelated process NOT killed" 1
+grep -q "stale pidfile" "$S19/restore.log" && check "B19 stale pidfile logged" 0 || check "B19 stale pidfile logged" 1 "$(cat "$S19/restore.log" 2>/dev/null | tail -3)"
+kill "$SLEEP_PID" 2>/dev/null || true
+
 echo "RESULT: $PASS PASS, $FAIL FAIL"
 [ "$FAIL" = "0" ] && exit 0 || exit 1

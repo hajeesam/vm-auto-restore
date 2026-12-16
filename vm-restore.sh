@@ -319,8 +319,20 @@ else
   elif [ ! -f "$EXT_UPDATE_JS" ]; then
     report "ext-update" "FAILED" "server script missing: $EXT_UPDATE_JS"
   else
-    [ -f "$EXT_UPDATE_PID" ] && kill "$(cat "$EXT_UPDATE_PID" 2>/dev/null)" 2>/dev/null || true
-    sleep 1
+    # Kill by pidfile ONLY after verifying the pid still belongs to the
+    # ext-update server: a stale pidfile (VM replaced, pid reused) once
+    # pointed at the restore run itself and killed it (2026-12-16).
+    if [ -f "$EXT_UPDATE_PID" ]; then
+      _epid="$(cat "$EXT_UPDATE_PID" 2>/dev/null)"
+      if [ -n "$_epid" ] && [ "$_epid" != "$$" ] && [ "$_epid" != "$PPID" ] \
+         && grep -q "ext-update-server" "/proc/$_epid/cmdline" 2>/dev/null; then
+        kill "$_epid" 2>/dev/null || true
+        sleep 1
+      else
+        echo "ext-update: stale pidfile (pid ${_epid:-?} is not the server); not killing" >>"$LOG_FILE"
+      fi
+      rm -f "$EXT_UPDATE_PID"
+    fi
     setsid nohup node "$EXT_UPDATE_JS" >>"$LOG_FILE" 2>&1 < /dev/null &
     echo $! > "$EXT_UPDATE_PID"
     sleep 2
